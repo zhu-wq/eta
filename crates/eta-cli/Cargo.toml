@@ -1,0 +1,28 @@
+[package]
+name = "eta-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "eta"
+path = "src/main.rs"
+
+[dependencies]
+eta-core = { path = "../eta-core" }
+eta-config = { path = "../eta-config" }
+eta-llm = { path = "../eta-llm" }
+eta-skills = { path = "../eta-skills" }
+eta-tools = { path = "../eta-tools" }
+eta-agent = { path = "../eta-agent" }
+eta-state = { path = "../eta-state" }
+eta-mcp = { path = "../eta-mcp" }
+eta-gateway = { path = "../eta-gateway" }
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+chrono.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "eta-llm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eta-core = { path = "../eta-core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+futures-core.workspace = true
+futures-util.workspace = true

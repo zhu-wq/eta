@@ -1,0 +1,17 @@
+/target
+
+# macOS
+.DS_Store
+
+# WorkBuddy agent 产物（与 Rust 项目无关）
+/agents/
+/.workbuddy/
+
+# 环境变量 / API Key
+.env
+.env.*
+*.env
+
+# 配置文件（含 API Key，不入版本控制）
+/config.yaml
+/target/release/config.yaml

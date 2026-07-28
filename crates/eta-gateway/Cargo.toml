@@ -1,0 +1,23 @@
+[package]
+name = "eta-gateway"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eta-core = { path = "../eta-core" }
+eta-config = { path = "../eta-config" }
+eta-agent = { path = "../eta-agent" }
+eta-llm = { path = "../eta-llm" }
+eta-skills = { path = "../eta-skills" }
+eta-tools = { path = "../eta-tools" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+futures-core.workspace = true
+axum.workspace = true
+cron.workspace = true
+chrono.workspace = true

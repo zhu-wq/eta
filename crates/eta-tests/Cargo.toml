@@ -1,0 +1,21 @@
+[package]
+name = "eta-tests"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eta-core = { path = "../eta-core" }
+eta-config = { path = "../eta-config" }
+eta-llm = { path = "../eta-llm" }
+eta-skills = { path = "../eta-skills" }
+eta-tools = { path = "../eta-tools" }
+eta-agent = { path = "../eta-agent" }
+eta-state = { path = "../eta-state" }
+eta-mcp = { path = "../eta-mcp" }
+eta-gateway = { path = "../eta-gateway" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+chrono.workspace = true
+futures-core.workspace = true

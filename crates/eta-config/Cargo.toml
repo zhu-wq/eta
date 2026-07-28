@@ -1,0 +1,12 @@
+[package]
+name = "eta-config"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eta-core = { path = "../eta-core" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+chrono.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "eta-skills"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eta-core = { path = "../eta-core" }
+serde.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
