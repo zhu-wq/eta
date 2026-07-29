@@ -229,6 +229,7 @@ async fn build_gateway_resources() -> (
                 fallback_chain = fallback_chain.add_fallback(
                     Box::new(fb_client),
                     fb.provider.clone(),
+                    fb.model.clone(),
                     fb.retry_on.clone(),
                     fb.retry_delay_seconds,
                 );

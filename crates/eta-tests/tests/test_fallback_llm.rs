@@ -24,6 +24,7 @@ impl LlmClient for OkMock {
                 tool_calls: None,
                 usage: TokenUsage::default(),
                 model: "ok".to_string(),
+                fallback_event: None,
             })
         })
     }
@@ -42,6 +43,7 @@ impl LlmClient for OkMock {
                 tool_calls: None,
                 usage: TokenUsage::default(),
                 model: "ok".to_string(),
+                fallback_event: None,
             })
         })
     }
@@ -110,6 +112,7 @@ async fn test_fallback_on_429() {
             content: "fallback ok".to_string(),
         }),
         "fallback-provider",
+        "fb-model".to_string(),
         vec!["429".to_string()],
         0,
     );
@@ -128,6 +131,7 @@ async fn test_fallback_on_503() {
             content: "503 fallback".to_string(),
         }),
         "fb",
+        "fb-model".to_string(),
         vec!["503".to_string()],
         0,
     );
@@ -146,6 +150,7 @@ async fn test_no_fallback_when_error_not_matched() {
             content: "should not reach".to_string(),
         }),
         "fb",
+        "fb-model".to_string(),
         vec!["503".to_string()], // 只匹配 503，不匹配 429
         0,
     );
@@ -167,6 +172,7 @@ async fn test_empty_retry_on_always_switches() {
             content: "always switch".to_string(),
         }),
         "fb",
+        "fb-model".to_string(),
         vec![], // 空表示总是切换
         0,
     );
@@ -185,6 +191,7 @@ async fn test_all_failures_return_primary_error() {
             code: "503".to_string(),
         }),
         "fb1",
+        "fb-model".to_string(),
         vec!["429".to_string()],
         0,
     )
@@ -193,6 +200,7 @@ async fn test_all_failures_return_primary_error() {
             code: "500".to_string(),
         }),
         "fb2",
+        "fb-model".to_string(),
         vec!["429".to_string(), "503".to_string()],
         0,
     );
@@ -212,6 +220,7 @@ async fn test_fallback_chain_three_providers() {
             code: "503".to_string(),
         }),
         "fb1",
+        "fb-model".to_string(),
         vec!["429".to_string()],
         0,
     )
@@ -220,6 +229,7 @@ async fn test_fallback_chain_three_providers() {
             content: "third provider ok".to_string(),
         }),
         "fb2",
+        "fb-model".to_string(),
         vec!["429".to_string(), "503".to_string()],
         0,
     );
@@ -238,6 +248,7 @@ async fn test_fallback_stream() {
             content: "stream fallback".to_string(),
         }),
         "fb",
+        "fb-model".to_string(),
         vec!["429".to_string()],
         0,
     );

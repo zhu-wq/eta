@@ -307,6 +307,7 @@ mod tests {
                     tool_calls: None,
                     usage: TokenUsage::default(),
                     model: "mock".to_string(),
+                    fallback_event: None,
                 })
             })
         }
@@ -327,6 +328,7 @@ mod tests {
                     tool_calls: None,
                     usage: TokenUsage::default(),
                     model: "mock".to_string(),
+                    fallback_event: None,
                 })
             })
         }

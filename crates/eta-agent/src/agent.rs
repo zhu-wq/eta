@@ -6,7 +6,7 @@ use tracing::Instrument;
 
 use eta_config::EtaConfig;
 use eta_core::{default_tracer, AgentTracer};
-use eta_core::{Message, StreamDelta, TokenUsage, ToolCall};
+use eta_core::{FallbackEvent, Message, StreamDelta, TokenUsage, ToolCall};
 use eta_llm::{CompletionRequest, LlmClient};
 use eta_tools::{ToolContext, ToolRegistry};
 
@@ -20,6 +20,8 @@ pub struct AgentState {
     pub messages: Vec<Message>,
     pub turn_count: u32,
     pub usage: TokenUsage,
+    /// 本会话中发生过的 fallback 切换事件
+    pub fallback_events: Vec<FallbackEvent>,
 }
 
 impl AgentState {
@@ -29,6 +31,7 @@ impl AgentState {
             messages: Vec::new(),
             turn_count: 0,
             usage: TokenUsage::default(),
+            fallback_events: Vec::new(),
         }
     }
 }
@@ -43,6 +46,8 @@ pub struct AgentResponse {
     pub tool_calls: Option<Vec<ToolCall>>,
     pub usage: TokenUsage,
     pub turn_count: u32,
+    /// 本轮产生的用户可见通知（如 fallback 切换、主模型恢复）
+    pub notices: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -114,6 +119,18 @@ impl Agent {
         &self.state
     }
 
+    /// 开始新轮次：恢复主模型、重置 LLM 熔断器。
+    /// 若上一轮激活了 fallback，返回恢复通知供调用方展示。
+    fn start_new_turn(&mut self) -> Option<String> {
+        let was_active = self.llm.fallback_active();
+        self.llm.start_new_turn();
+        if was_active {
+            Some("✓ 已恢复主模型".to_string())
+        } else {
+            None
+        }
+    }
+
     /// 构建 LLM 请求（从 registry 获取工具 schemas）
     async fn build_request(&self) -> CompletionRequest {
         let max_tokens = self.config.model.max_tokens;
@@ -144,6 +161,12 @@ impl Agent {
             turn = %self.state.turn_count
         );
         async {
+            // 每轮开始：恢复主模型、重置熔断器
+            let mut notices = Vec::new();
+            if let Some(n) = self.start_new_turn() {
+                notices.push(n);
+            }
+
             self.state.messages.push(Message::user(input));
 
             loop {
@@ -167,6 +190,22 @@ impl Agent {
                     response.usage.output_tokens,
                     llm_latency,
                 );
+
+                // 感知 fallback 切换：记录事件 + 产生通知
+                if let Some(event) = &response.fallback_event {
+                    self.state.fallback_events.push(event.clone());
+                    notices.push(format!(
+                        "⚠ 模型切换: {} → {}（{}）",
+                        event.from_model, event.to_model, event.to_provider
+                    ));
+                    tracing::info!(
+                        target: "eta.agent",
+                        from = %event.from_model,
+                        to = %event.to_model,
+                        provider = %event.to_provider,
+                        "fallback activated"
+                    );
+                }
 
                 // 有 tool_calls → 执行工具，然后继续循环
                 if let Some(tool_calls) = response.tool_calls {
@@ -225,6 +264,7 @@ impl Agent {
                         tool_calls: None,
                         usage: self.state.usage.clone(),
                         turn_count: self.state.turn_count,
+                        notices,
                     });
                 }
 
@@ -248,6 +288,12 @@ impl Agent {
             turn = %self.state.turn_count
         );
         async {
+            // 每轮开始：恢复主模型、重置熔断器
+            let mut notices = Vec::new();
+            if let Some(n) = self.start_new_turn() {
+                notices.push(n);
+            }
+
             self.state.messages.push(Message::user(input));
 
             loop {
@@ -271,6 +317,22 @@ impl Agent {
                     response.usage.output_tokens,
                     llm_latency,
                 );
+
+                // 感知 fallback 切换：记录事件 + 产生通知
+                if let Some(event) = &response.fallback_event {
+                    self.state.fallback_events.push(event.clone());
+                    notices.push(format!(
+                        "⚠ 模型切换: {} → {}（{}）",
+                        event.from_model, event.to_model, event.to_provider
+                    ));
+                    tracing::info!(
+                        target: "eta.agent",
+                        from = %event.from_model,
+                        to = %event.to_model,
+                        provider = %event.to_provider,
+                        "fallback activated"
+                    );
+                }
 
                 // 有 tool_calls → 执行工具，然后继续循环
                 if let Some(tool_calls) = response.tool_calls {
@@ -337,6 +399,7 @@ impl Agent {
                         tool_calls: None,
                         usage: self.state.usage.clone(),
                         turn_count: self.state.turn_count,
+                        notices,
                     });
                 }
 
@@ -348,6 +411,7 @@ impl Agent {
                     tool_calls: None,
                     usage: self.state.usage.clone(),
                     turn_count: self.state.turn_count,
+                    notices,
                 });
             }
         }
@@ -436,6 +500,7 @@ mod tests {
                         total_tokens: 30,
                     },
                     model: "mock".to_string(),
+                    fallback_event: None,
                 },
             }
         }
@@ -593,6 +658,7 @@ mod tests {
                     total_tokens: 15,
                 },
                 model: "mock".to_string(),
+                fallback_event: None,
             },
             CompletionResponse {
                 content: Some("Command executed successfully: hello".to_string()),
@@ -603,6 +669,7 @@ mod tests {
                     total_tokens: 30,
                 },
                 model: "mock".to_string(),
+                fallback_event: None,
             },
         ]));
 

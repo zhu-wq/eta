@@ -89,6 +89,7 @@ async fn test_agent_tool_call_e2e() {
                 total_tokens: 15,
             },
             model: "mock".to_string(),
+            fallback_event: None,
         },
         CompletionResponse {
             content: Some("File written successfully!".to_string()),
@@ -99,6 +100,7 @@ async fn test_agent_tool_call_e2e() {
                 total_tokens: 30,
             },
             model: "mock".to_string(),
+            fallback_event: None,
         },
     ]));
 
@@ -134,6 +136,7 @@ async fn test_agent_multi_turn_conversation() {
                 total_tokens: 10,
             },
             model: "mock".to_string(),
+            fallback_event: None,
         },
         CompletionResponse {
             content: Some("How can I help?".to_string()),
@@ -144,6 +147,7 @@ async fn test_agent_multi_turn_conversation() {
                 total_tokens: 18,
             },
             model: "mock".to_string(),
+            fallback_event: None,
         },
     ]));
 
@@ -169,6 +173,7 @@ async fn test_agent_streaming_e2e() {
         tool_calls: None,
         usage: TokenUsage::default(),
         model: "mock".to_string(),
+        fallback_event: None,
     }]));
 
     let config = make_config();
@@ -195,6 +200,7 @@ async fn test_agent_max_turns_protection() {
         tool_calls: None,
         usage: TokenUsage::default(),
         model: "mock".to_string(),
+        fallback_event: None,
     }]));
 
     let mut cfg = eta_config::EtaConfig::default();

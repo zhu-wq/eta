@@ -135,6 +135,19 @@ pub struct TokenUsage {
     pub total_tokens: u32,
 }
 
+/// Fallback 切换事件 — 主模型失败后切换到备用 provider 时产生
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FallbackEvent {
+    /// 切换前（主）模型名
+    pub from_model: String,
+    /// 切换后（备用）模型名
+    pub to_model: String,
+    /// 切换到的备用 provider 名称
+    pub to_provider: String,
+    /// 触发切换的原因（主模型错误描述）
+    pub reason: String,
+}
+
 /// 工具 JSON Schema
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolSchema {

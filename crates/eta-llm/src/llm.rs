@@ -1,10 +1,11 @@
 use futures_core::future::BoxFuture;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use eta_core::{Message, StreamDelta, TokenUsage, ToolCall, ToolSchema};
+use eta_core::{FallbackEvent, Message, StreamDelta, TokenUsage, ToolCall, ToolSchema};
 
 // ---------------------------------------------------------------------------
 // 请求 / 响应类型
@@ -31,6 +32,9 @@ pub struct CompletionResponse {
     #[serde(default)]
     pub usage: TokenUsage,
     pub model: String,
+    /// 若本次完成由 fallback 切换产生，携带切换事件（供 Agent 感知）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_event: Option<FallbackEvent>,
 }
 
 // ---------------------------------------------------------------------------
@@ -47,6 +51,15 @@ pub trait LlmClient: Send + Sync {
         req: &CompletionRequest,
         tx: mpsc::Sender<StreamDelta>,
     ) -> BoxFuture<'_, Result<CompletionResponse, LlmError>>;
+
+    /// 每轮用户消息开始时调用：恢复主模型、重置熔断器。
+    /// 默认无操作（仅 FallbackLlmClient 有实际行为）。
+    fn start_new_turn(&self) {}
+
+    /// 当前轮次是否已激活 fallback（即已切换到备用 provider）。
+    fn fallback_active(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +174,7 @@ impl OpenAiClient {
             tool_calls,
             usage,
             model,
+            fallback_event: None,
         })
     }
 }
@@ -231,6 +245,7 @@ impl LlmClient for OpenAiClient {
                 tool_calls,
                 usage,
                 model,
+                fallback_event: None,
             })
         })
     }
@@ -400,6 +415,7 @@ impl LlmClient for OpenAiClient {
                 tool_calls,
                 usage,
                 model,
+                fallback_event: None,
             })
         })
     }
@@ -446,18 +462,27 @@ impl RetryCondition {
     }
 }
 
-/// 一个 fallback 链节点：客户端 + 重试条件 + 重试延迟
+/// 一个 fallback 链节点：客户端 + 模型名 + 重试条件 + 重试延迟
 struct FallbackNode {
     client: Box<dyn LlmClient>,
     name: String,
+    /// 此 fallback 使用的模型名（替换主请求中的 model 字段）
+    model: String,
     retry_on: Vec<String>,
     retry_delay: std::time::Duration,
 }
 
-/// Fallback 客户端：按顺序尝试多个 provider，遇到匹配的重试条件时切换到下一个
+/// Fallback 客户端：按顺序尝试多个 provider，遇到匹配的重试条件时切换到下一个。
+///
+/// 熔断器（per-turn）：一旦本轮已切换到某个 fallback，后续同一轮的请求直接路由到
+/// 该已激活的 fallback（Hermes 式"原地替换"），不再重新走主客户端→fallback 链选择逻辑，
+/// 避免重复触发与在工具调用循环中持续命中已失败的主模型。
+/// 每轮用户消息开始时由 Agent 调用 `start_new_turn()` 重置状态，恢复主模型。
 pub struct FallbackLlmClient {
     primary: Box<dyn LlmClient>,
     fallbacks: Vec<FallbackNode>,
+    /// 本轮已激活的 fallback：`(索引, 模型名)`。None 表示仍在使用主模型。
+    active_fallback: Mutex<Option<(usize, String)>>,
 }
 
 impl FallbackLlmClient {
@@ -466,6 +491,7 @@ impl FallbackLlmClient {
         Self {
             primary,
             fallbacks: Vec::new(),
+            active_fallback: Mutex::new(None),
         }
     }
 
@@ -474,6 +500,7 @@ impl FallbackLlmClient {
         Self {
             primary,
             fallbacks: Vec::new(),
+            active_fallback: Mutex::new(None),
         }
     }
 
@@ -482,12 +509,14 @@ impl FallbackLlmClient {
         mut self,
         client: Box<dyn LlmClient>,
         name: impl Into<String>,
+        model: String,
         retry_on: Vec<String>,
         retry_delay_secs: u64,
     ) -> Self {
         self.fallbacks.push(FallbackNode {
             client,
             name: name.into(),
+            model,
             retry_on,
             retry_delay: std::time::Duration::from_secs(retry_delay_secs),
         });
@@ -499,12 +528,40 @@ impl FallbackLlmClient {
         !self.fallbacks.is_empty()
     }
 
+    /// 读取本轮已激活的 fallback（索引, 模型名），不持有锁跨 await
+    fn active_fallback(&self) -> Option<(usize, String)> {
+        self.active_fallback
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(i, m)| (*i, m.clone())))
+    }
+
+    /// 标记本轮已激活某个 fallback
+    fn set_active_fallback(&self, idx: usize, model: String) {
+        if let Ok(mut g) = self.active_fallback.lock() {
+            *g = Some((idx, model));
+        }
+    }
+
     /// 尝试 complete，遇错误时按 fallback 链切换
     async fn complete_with_fallback(
         &self,
         req: &CompletionRequest,
     ) -> Result<CompletionResponse, LlmError> {
-        // 先试主客户端
+        // 1. 熔断器：本轮已激活 fallback → 原地路由到该 fallback，不再走主客户端
+        if let Some((idx, model)) = self.active_fallback() {
+            let node = &self.fallbacks[idx];
+            let mut fb_req = req.clone();
+            fb_req.model = model.clone();
+            tracing::debug!(
+                target: "eta.llm",
+                fallback = %node.name,
+                "routing to active fallback (in-place) this turn"
+            );
+            return node.client.complete(&fb_req).await;
+        }
+
+        // 2. 试主客户端
         match self.primary.complete(req).await {
             Ok(resp) => Ok(resp),
             Err(primary_err) => {
@@ -540,13 +597,26 @@ impl FallbackLlmClient {
                         tokio::time::sleep(node.retry_delay).await;
                     }
 
-                    match node.client.complete(req).await {
-                        Ok(resp) => {
+                    // 替换为 fallback 自己的模型名（修复：原先误用主模型名）
+                    let mut fb_req = req.clone();
+                    fb_req.model = node.model.clone();
+
+                    match node.client.complete(&fb_req).await {
+                        Ok(mut resp) => {
                             tracing::info!(
                                 target: "eta.llm",
                                 fallback = %node.name,
                                 "fallback provider succeeded"
                             );
+                            // 附加切换事件，供 Agent 感知
+                            resp.fallback_event = Some(FallbackEvent {
+                                from_model: req.model.clone(),
+                                to_model: node.model.clone(),
+                                to_provider: node.name.clone(),
+                                reason: format!("{primary_err}"),
+                            });
+                            // 标记本轮已激活此 fallback（原地路由后续请求）
+                            self.set_active_fallback(i, node.model.clone());
                             return Ok(resp);
                         }
                         Err(fb_err) => {
@@ -573,7 +643,20 @@ impl FallbackLlmClient {
         req: &CompletionRequest,
         tx: mpsc::Sender<StreamDelta>,
     ) -> Result<CompletionResponse, LlmError> {
-        // 先试主客户端
+        // 1. 熔断器：本轮已激活 fallback → 原地路由
+        if let Some((idx, model)) = self.active_fallback() {
+            let node = &self.fallbacks[idx];
+            let mut fb_req = req.clone();
+            fb_req.model = model.clone();
+            tracing::debug!(
+                target: "eta.llm",
+                fallback = %node.name,
+                "routing stream to active fallback (in-place) this turn"
+            );
+            return node.client.stream(&fb_req, tx).await;
+        }
+
+        // 2. 试主客户端
         match self.primary.stream(req, tx.clone()).await {
             Ok(resp) => Ok(resp),
             Err(primary_err) => {
@@ -583,7 +666,7 @@ impl FallbackLlmClient {
                     return Err(primary_err);
                 }
 
-                for node in &self.fallbacks {
+                for (i, node) in self.fallbacks.iter().enumerate() {
                     if !node.retry_on.is_empty()
                         && !RetryCondition::matches_error(&primary_err, &node.retry_on)
                     {
@@ -594,8 +677,21 @@ impl FallbackLlmClient {
                         tokio::time::sleep(node.retry_delay).await;
                     }
 
-                    match node.client.stream(req, tx.clone()).await {
-                        Ok(resp) => return Ok(resp),
+                    // 替换为 fallback 自己的模型名
+                    let mut fb_req = req.clone();
+                    fb_req.model = node.model.clone();
+
+                    match node.client.stream(&fb_req, tx.clone()).await {
+                        Ok(mut resp) => {
+                            resp.fallback_event = Some(FallbackEvent {
+                                from_model: req.model.clone(),
+                                to_model: node.model.clone(),
+                                to_provider: node.name.clone(),
+                                reason: format!("{primary_err}"),
+                            });
+                            self.set_active_fallback(i, node.model.clone());
+                            return Ok(resp);
+                        }
                         Err(_) => continue,
                     }
                 }
@@ -622,6 +718,19 @@ impl LlmClient for FallbackLlmClient {
     ) -> BoxFuture<'_, Result<CompletionResponse, LlmError>> {
         let req = req.clone();
         Box::pin(async move { self.stream_with_fallback(&req, tx).await })
+    }
+
+    fn start_new_turn(&self) {
+        if let Ok(mut g) = self.active_fallback.lock() {
+            *g = None;
+        }
+    }
+
+    fn fallback_active(&self) -> bool {
+        self.active_fallback
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
     }
 }
 
@@ -654,6 +763,7 @@ pub enum LlmError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn test_build_request_body() {
@@ -839,6 +949,7 @@ mod tests {
                     tool_calls: None,
                     usage: TokenUsage::default(),
                     model: "ok-mock".to_string(),
+                    fallback_event: None,
                 })
             })
         }
@@ -856,6 +967,7 @@ mod tests {
                     tool_calls: None,
                     usage: TokenUsage::default(),
                     model: "ok-mock".to_string(),
+                    fallback_event: None,
                 })
             })
         }
@@ -929,12 +1041,19 @@ mod tests {
         let client = FallbackLlmClient::new(primary).add_fallback(
             fallback,
             "fallback-1",
+            "fb-model".to_string(),
             vec!["429".to_string()],
             0, // 不等待
         );
 
         let resp = client.complete(&make_req()).await.unwrap();
         assert_eq!(resp.content.unwrap(), "fallback ok");
+        // 切换后应携带 fallback 事件
+        assert!(resp.fallback_event.is_some());
+        let ev = resp.fallback_event.unwrap();
+        assert_eq!(ev.from_model, "test");
+        assert_eq!(ev.to_model, "fb-model");
+        assert_eq!(ev.to_provider, "fallback-1");
     }
 
     #[tokio::test]
@@ -953,6 +1072,7 @@ mod tests {
         let client = FallbackLlmClient::new(primary).add_fallback(
             fallback,
             "fallback-1",
+            "fb-model".to_string(),
             vec!["503".to_string()],
             0,
         );
@@ -974,7 +1094,13 @@ mod tests {
             content: "always fallback".to_string(),
         });
 
-        let client = FallbackLlmClient::new(primary).add_fallback(fallback, "fb", vec![], 0);
+        let client = FallbackLlmClient::new(primary).add_fallback(
+            fallback,
+            "fb",
+            "fb-model".to_string(),
+            vec![],
+            0,
+        );
 
         let resp = client.complete(&make_req()).await.unwrap();
         assert_eq!(resp.content.unwrap(), "always fallback");
@@ -995,8 +1121,8 @@ mod tests {
             },
         });
 
-        let client =
-            FallbackLlmClient::new(primary).add_fallback(fb1, "fb1", vec!["429".to_string()], 0);
+        let client = FallbackLlmClient::new(primary)
+            .add_fallback(fb1, "fb1", "fb-model".to_string(), vec!["429".to_string()], 0);
 
         let result = client.complete(&make_req()).await;
         assert!(result.is_err());
@@ -1017,6 +1143,7 @@ mod tests {
                 content: "y".to_string(),
             }),
             "fb",
+            "fb-model".to_string(),
             vec![],
             0,
         );
@@ -1038,6 +1165,7 @@ mod tests {
         let client = FallbackLlmClient::new(primary).add_fallback(
             fallback,
             "fb",
+            "fb-model".to_string(),
             vec!["429".to_string()],
             0,
         );
@@ -1054,5 +1182,156 @@ mod tests {
             }
         }
         assert!(got_text);
+    }
+
+    /// 记录每次请求中 model 字段的 mock（用于验证模型名替换）
+    struct RecordingMock {
+        content: String,
+        seen_models: Arc<Mutex<Vec<String>>>,
+    }
+    impl LlmClient for RecordingMock {
+        fn complete(
+            &self,
+            req: &CompletionRequest,
+        ) -> BoxFuture<'_, Result<CompletionResponse, LlmError>> {
+            if let Ok(mut g) = self.seen_models.lock() {
+                g.push(req.model.clone());
+            }
+            let content = self.content.clone();
+            Box::pin(async move {
+                Ok(CompletionResponse {
+                    content: Some(content),
+                    tool_calls: None,
+                    usage: TokenUsage::default(),
+                    model: "rec-mock".to_string(),
+                    fallback_event: None,
+                })
+            })
+        }
+        fn stream(
+            &self,
+            req: &CompletionRequest,
+            tx: mpsc::Sender<StreamDelta>,
+        ) -> BoxFuture<'_, Result<CompletionResponse, LlmError>> {
+            if let Ok(mut g) = self.seen_models.lock() {
+                g.push(req.model.clone());
+            }
+            let content = self.content.clone();
+            Box::pin(async move {
+                let _ = tx.send(StreamDelta::Text(content.clone())).await;
+                let _ = tx.send(StreamDelta::Done).await;
+                Ok(CompletionResponse {
+                    content: Some(content),
+                    tool_calls: None,
+                    usage: TokenUsage::default(),
+                    model: "rec-mock".to_string(),
+                    fallback_event: None,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_fallback_uses_own_model_name() {
+        // 主客户端失败（429），fallback 应收到自己的模型名而非主模型名
+        let primary = Box::new(FailMock {
+            error: LlmError::Api {
+                code: "429".to_string(),
+                message: "rate limited".to_string(),
+            },
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let fallback = Box::new(RecordingMock {
+            content: "ok".to_string(),
+            seen_models: seen.clone(),
+        });
+
+        let client = FallbackLlmClient::new(primary).add_fallback(
+            fallback,
+            "fb",
+            "fb-model".to_string(),
+            vec!["429".to_string()],
+            0,
+        );
+
+        let req = make_req(); // req.model == "test"
+        let resp = client.complete(&req).await.unwrap();
+        assert_eq!(resp.content.unwrap(), "ok");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        // 关键断言：fallback 收到的是它自己的模型名，不是主请求的 "test"
+        assert_eq!(seen[0], "fb-model");
+    }
+
+    #[tokio::test]
+    async fn test_in_place_routing_within_turn() {
+        // fallback 触发后，本轮后续请求应原地路由到 fallback（不再走主客户端）
+        let primary = Box::new(FailMock {
+            error: LlmError::Api {
+                code: "429".to_string(),
+                message: "rate limited".to_string(),
+            },
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let fallback = Box::new(RecordingMock {
+            content: "ok".to_string(),
+            seen_models: seen.clone(),
+        });
+
+        let client = FallbackLlmClient::new(primary).add_fallback(
+            fallback,
+            "fb",
+            "fb-model".to_string(),
+            vec!["429".to_string()],
+            0,
+        );
+
+        // 第一次：主失败 → 切换到 fallback
+        let _ = client.complete(&make_req()).await.unwrap();
+        assert!(client.fallback_active(), "fallback 应已激活");
+
+        // 第二次：原地路由到 fallback（不再尝试主客户端）
+        let _ = client.complete(&make_req()).await.unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.len(),
+            2,
+            "fallback 应被调用两次（一次切换 + 一次原地路由）"
+        );
+        assert_eq!(seen[0], "fb-model");
+        assert_eq!(seen[1], "fb-model");
+    }
+
+    #[tokio::test]
+    async fn test_start_new_turn_restores_primary() {
+        // 激活 fallback 后，start_new_turn 应恢复主模型状态
+        let primary_fail = Box::new(FailMock {
+            error: LlmError::Api {
+                code: "429".to_string(),
+                message: "rate limited".to_string(),
+            },
+        });
+        let fb_ok = Box::new(OkMock {
+            content: "fallback ok".to_string(),
+        });
+        let client = FallbackLlmClient::new(primary_fail).add_fallback(
+            fb_ok,
+            "fb",
+            "fb-model".to_string(),
+            vec!["429".to_string()],
+            0,
+        );
+
+        assert!(!client.fallback_active(), "初始状态不应激活 fallback");
+        let _ = client.complete(&make_req()).await.unwrap();
+        assert!(client.fallback_active(), "fallback 应已激活");
+
+        client.start_new_turn();
+        assert!(
+            !client.fallback_active(),
+            "start_new_turn 后应恢复主模型状态"
+        );
     }
 }

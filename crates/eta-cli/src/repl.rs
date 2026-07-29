@@ -105,6 +105,11 @@ impl Repl {
         async {
             let response = self.agent.run_conversation(input).await?;
 
+            // fallback 切换 / 主模型恢复等通知
+            for notice in &response.notices {
+                println!("{}", notice);
+            }
+
             if let Some(content) = &response.content {
                 println!("\n{}", content);
             }
@@ -180,6 +185,10 @@ impl Repl {
                         }
                         match result {
                             Ok(response) => {
+                                // fallback 切换 / 主模型恢复等通知
+                                for notice in &response.notices {
+                                    println!("{}", notice);
+                                }
                                 if response.content.is_none() {
                                     println!();
                                 }
@@ -231,6 +240,9 @@ impl Repl {
             "Tokens: {} in / {} out / {} total",
             state.usage.input_tokens, state.usage.output_tokens, state.usage.total_tokens
         );
+        if !state.fallback_events.is_empty() {
+            println!("Fallbacks: {}", state.fallback_events.len());
+        }
         println!("Streaming: {}", self.config.display.stream);
     }
 }
@@ -355,6 +367,7 @@ fn build_llm_client(config: &EtaConfig) -> Result<Box<dyn eta_llm::LlmClient>, R
         chain = chain.add_fallback(
             Box::new(client),
             fb.provider.clone(),
+            fb.model.clone(),
             fb.retry_on.clone(),
             fb.retry_delay_seconds,
         );

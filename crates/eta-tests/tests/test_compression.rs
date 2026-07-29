@@ -25,6 +25,7 @@ impl LlmClient for SummaryMock {
                 tool_calls: None,
                 usage: TokenUsage::default(),
                 model: "summary-mock".to_string(),
+                fallback_event: None,
             })
         })
     }
@@ -41,6 +42,7 @@ impl LlmClient for SummaryMock {
                 tool_calls: None,
                 usage: TokenUsage::default(),
                 model: "mock".to_string(),
+                fallback_event: None,
             })
         })
     }

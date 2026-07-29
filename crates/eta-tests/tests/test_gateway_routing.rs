@@ -41,6 +41,7 @@ impl LlmClient for CountingMockLlm {
                 tool_calls: None,
                 usage: TokenUsage::default(),
                 model: "mock".to_string(),
+                fallback_event: None,
             })
         })
     }
@@ -61,6 +62,7 @@ impl LlmClient for CountingMockLlm {
                 tool_calls: None,
                 usage: TokenUsage::default(),
                 model: "mock".to_string(),
+                fallback_event: None,
             })
         })
     }
