@@ -15,3 +15,6 @@
 # 配置文件（含 API Key，不入版本控制）
 /config.yaml
 /target/release/config.yaml
+
+# 文档（本地维护，不入版本控制）
+/docs/
